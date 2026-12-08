@@ -1,0 +1,9 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "text/event-stream",
+  "cache-control": "no-cache",
+  "connection": "keep-alive"
+ },
+ "frames": "event: claimed\ndata: {\"type\":\"claimed\",\"job\":{\"id\":\"j1\",\"docId\":\"doc-1\",\"modelKey\":\"bge-m3\",\"collection\":\"c\"}}\n\nevent: done\ndata: {\"type\":\"done\",\"job\":{\"id\":\"j1\",\"docId\":\"doc-1\",\"modelKey\":\"bge-m3\",\"collection\":\"c\"},\"durationMs\":12}\n\nevent: error\ndata: {\"type\":\"error\",\"job\":{\"id\":\"j2\",\"docId\":\"doc-2\",\"modelKey\":\"bge-m3\",\"collection\":\"c\"},\"error\":\"Ollama timeout\"}\n\nevent: doc_missing\ndata: {\"type\":\"doc_missing\",\"job\":{\"id\":\"j3\",\"docId\":\"doc-3\",\"modelKey\":\"bge-m3\",\"collection\":\"c\"}}\n\nevent: idle\ndata: {\"type\":\"idle\",\"modelKey\":\"bge-m3\"}\n\n"
+}
