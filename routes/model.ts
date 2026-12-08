@@ -2,7 +2,8 @@
 export const jobStatuses = ['pending', 'claimed', 'done', 'error'] as const;
 export type JobStatus = typeof jobStatuses[number];
 
-export type ModelRegistry = Record<string, { collection: string }>;
+/** Only the keys of the registry (`host.vector.models()`) matter here. */
+export type ModelRegistry = Record<string, unknown>;
 
 export type ParsedJobsQuery = {
   status?: JobStatus;

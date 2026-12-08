@@ -1,12 +1,10 @@
-// worker.ts: one worker loop per model. Port of core's src/indexer/worker.ts with the queue handed in as `store` (claim,
-// done, fail) instead of core's jobs.ts functions on a database handle. Dependency-injected: no Ollama, no vector store here.
-// On error the row is kept with the message; claim() decides the retry (backoff, MAX_ATTEMPTS).
-import type { ClaimedJob, EnqueuedJob, IndexingStore } from './store.ts';
+// worker.ts: one worker loop per model, in arra's process. It claims through `host.indexing`, embeds through `host.vector`, and finishes the
+// job through `host.indexing`: the queue, its lease and its backoff are core's (src/indexer/jobs.ts), never this file's. Dependency-injected, as
+// core's was, so a test drives it with fakes. Nothing here runs unless the plugin's `claim` setting is true (daemon.ts).
+import type { HostIndexing, HostIndexingJob } from './plugin-sdk.d.ts';
 
 export interface WorkerDeps {
-  store: Pick<IndexingStore, 'claim' | 'done' | 'fail'>;
-  /** The document text, or null if it was deleted between enqueue and claim (the job is then marked done, a no-op). */
-  getDocText: (docId: string) => string | null;
+  indexing: Pick<HostIndexing, 'claim' | 'complete' | 'fail' | 'docText'>;
   /** Embed text for `modelKey`. Throws on embedder errors, which marks the job error. */
   embed: (modelKey: string, text: string) => Promise<number[]>;
   /** Upsert into the model's collection, with the text the vector came from (#2806). Throws, which marks the job error. */
@@ -15,21 +13,26 @@ export interface WorkerDeps {
   isShuttingDown: () => boolean;
   /** Sleep between empty-queue polls (default 1000 ms). */
   pollIntervalMs?: number;
+  /** How long another worker waits before taking a claimed job over (default: core's 10 minutes). */
+  leaseMs?: number;
   /** Called on every state change: the SSE stream. */
   onEvent?: (ev: WorkerEvent) => void;
+  log?: Pick<Console, 'warn'>;
 }
 
+export type JobRef = Pick<HostIndexingJob, 'id' | 'docId' | 'modelKey' | 'collection'>;
 export type WorkerEvent =
-  | { type: 'claimed'; job: EnqueuedJob }
-  | { type: 'done'; job: EnqueuedJob; durationMs: number }
-  | { type: 'error'; job: EnqueuedJob; error: string }
-  | { type: 'doc_missing'; job: EnqueuedJob }
+  | { type: 'claimed'; job: JobRef }
+  | { type: 'done'; job: JobRef; durationMs: number }
+  | { type: 'error'; job: JobRef; error: string }
+  | { type: 'doc_missing'; job: JobRef }
   | { type: 'idle'; modelKey: string };
 
 export interface WorkerStats { modelKey: string; processed: number; errors: number; emptyPolls: number }
 
 const DEFAULT_POLL_MS = 1000;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 function emit(deps: WorkerDeps, ev: WorkerEvent): void {
   try { deps.onEvent?.(ev); } catch { /* an observer must not poison queue processing */ }
@@ -39,20 +42,24 @@ function emit(deps: WorkerDeps, ev: WorkerEvent): void {
 export async function runWorker(modelKey: string, deps: WorkerDeps): Promise<WorkerStats> {
   const stats: WorkerStats = { modelKey, processed: 0, errors: 0, emptyPolls: 0 };
   const pollMs = deps.pollIntervalMs ?? DEFAULT_POLL_MS;
+  const warn = (what: string, error: unknown) => { try { deps.log?.warn(`[indexer-daemon] ${modelKey}: ${what}: ${message(error)}`); } catch { /* logging must not stop the loop */ } };
 
   while (!deps.isShuttingDown()) {
-    const job: ClaimedJob | null = deps.store.claim(modelKey);
+    let job: HostIndexingJob | undefined;
+    try { [job] = await deps.indexing.claim(modelKey, 1, deps.leaseMs); } catch (error) { warn('claim failed', error); }
     if (!job) {
       stats.emptyPolls++;
       emit(deps, { type: 'idle', modelKey });
       await sleep(pollMs);
       continue;
     }
+
     emit(deps, { type: 'claimed', job });
     try {
-      const text = deps.getDocText(job.docId);
+      const text = await deps.indexing.docText(job.docId);
       if (text === null) {
-        deps.store.done(job.id, job.claimedAt);
+        // The document went between enqueue and claim: the job is done (a no-op); FTS-first, vector-later survives a deleted document.
+        await deps.indexing.complete(job.id, job.claimedAt);
         emit(deps, { type: 'doc_missing', job });
         stats.processed++;
         continue;
@@ -60,12 +67,12 @@ export async function runWorker(modelKey: string, deps: WorkerDeps): Promise<Wor
       const t0 = performance.now();
       const vector = await deps.embed(job.modelKey, text);
       await deps.upsertVector(job.collection, job.docId, vector, text);
-      deps.store.done(job.id, job.claimedAt);
+      await deps.indexing.complete(job.id, job.claimedAt);
       stats.processed++;
       emit(deps, { type: 'done', job, durationMs: Math.round(performance.now() - t0) });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      deps.store.fail(job.id, msg, job.claimedAt);
+    } catch (error) {
+      const msg = message(error);
+      try { await deps.indexing.fail(job.id, msg, job.claimedAt); } catch (failError) { warn(`could not mark ${job.id} failed`, failError); }
       stats.errors++;
       emit(deps, { type: 'error', job, error: msg });
     }

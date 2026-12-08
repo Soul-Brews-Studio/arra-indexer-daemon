@@ -1,211 +1,167 @@
-/**
- * M2 indexer worker tests — happy path, error paths, shutdown, doc-missing.
- *
- * Hermetic: in-memory SQLite, mock embed/upsertVector/getDocText, no Ollama,
- * no LanceDB. Uses fake timers via short pollIntervalMs so the loop turns over
- * fast.
- */
+// The worker loop (port of core's tests/unit/indexer/worker.test.ts) over the host's queue calls: happy path, error paths, a deleted document,
+// shutdown, an empty queue, model isolation. Hermetic: the fake host of helpers.ts, no embedder, no vector store.
+import { describe, expect, test } from 'bun:test';
+import { runWorker, type WorkerDeps, type WorkerEvent } from '../worker.ts';
+import { fakeHost, MODELS } from './helpers.ts';
 
-import { describe, it, expect, beforeEach } from 'bun:test';
-import type { WorkerEvent } from '../worker.ts';
+const TEXTS = { 'doc-A': 'air quality monitoring with PM2.5 sensors', 'doc-B': 'flood radar accuracy', 'doc-deleted': null };
+const job = (id: string, doc: string, extra: Record<string, unknown> = {}) => ({ id, doc_id: doc, created_at: Number(id.replace(/\D/g, '')) || 1, ...extra });
 
-import { createSqliteStore } from '../sqlite-store.ts';
-import { runWorker } from '../worker.ts';
-import { freshDb } from './helpers.ts';
-import { makeDeps, type TestHarness } from './worker-harness.ts';
+function setup(rows: NonNullable<Parameters<typeof fakeHost>[0]>['rows'], shutdownAfter: number, overrides: Partial<WorkerDeps> = {}) {
+  const fake = fakeHost({ rows, texts: TEXTS });
+  const events: WorkerEvent[] = [];
+  const upserted: Array<{ collection: string; docId: string; vectorLen: number; text: string }> = [];
+  let checks = 0;
+  const deps: WorkerDeps = {
+    indexing: fake.indexing,
+    embed: async (model, text) => { fake.embedded.push({ model, text }); return [0.1, 0.2, 0.3]; },
+    upsertVector: async (collection, docId, vector, text) => { upserted.push({ collection, docId, vectorLen: vector.length, text }); },
+    isShuttingDown: () => ++checks > shutdownAfter,
+    pollIntervalMs: 2,
+    onEvent: (e) => events.push(e),
+    ...overrides,
+  };
+  return { fake, events, upserted, run: (model = 'bge-m3') => runWorker(model, deps) };
+}
 
-const MODELS = { 'bge-m3': { collection: 'oracle_knowledge_bge_m3' } };
-const enqueueIndexJob = (db: ReturnType<typeof freshDb>, opts: Parameters<ReturnType<typeof createSqliteStore>['enqueue']>[0]) => createSqliteStore(db).enqueue(opts);
-
-describe('runWorker — happy path', () => {
-  it('processes one job: claim → embed → upsert → mark done', async () => {
-    const db = freshDb();
-    enqueueIndexJob(db, { docId: 'doc-A', models: MODELS });
-
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 2 };
-    const stats = await runWorker('bge-m3', makeDeps(harness));
-
-    expect(stats.processed).toBe(1);
-    expect(stats.errors).toBe(0);
-    expect(harness.embedded).toHaveLength(1);
-    expect(harness.embedded[0]).toEqual({
-      model: 'bge-m3',
-      text: 'air quality monitoring with PM2.5 sensors',
-    });
-    expect(harness.upserted).toHaveLength(1);
-    expect(harness.upserted[0]).toEqual({
-      collection: 'oracle_knowledge_bge_m3',
-      docId: 'doc-A',
-      vectorLen: 1024,
-    });
-
-    const row = db.query('SELECT status FROM indexing_jobs').get() as { status: string };
-    expect(row.status).toBe('done');
+describe('happy path', () => {
+  test('one job: claim, embed the document\'s text, upsert with that text, mark done', async () => {
+    const t = setup([job('j1', 'doc-A')], 2);
+    const stats = await t.run();
+    expect(stats).toMatchObject({ processed: 1, errors: 0 });
+    expect(t.fake.embedded).toEqual([{ model: 'bge-m3', text: TEXTS['doc-A'] }]);
+    expect(t.upserted).toEqual([{ collection: MODELS['bge-m3'].collection, docId: 'doc-A', vectorLen: 3, text: TEXTS['doc-A'] }]);
+    expect(t.fake.rows[0]).toMatchObject({ status: 'done', error: null });
   });
 
-  it('processes multiple jobs in FIFO order', async () => {
-    const db = freshDb();
-    enqueueIndexJob(db, { docId: 'doc-A', models: MODELS });
-    enqueueIndexJob(db, { docId: 'doc-B', models: MODELS });
-
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 3 };
-    const stats = await runWorker('bge-m3', makeDeps(harness));
-
-    expect(stats.processed).toBe(2);
-    expect(harness.upserted.map((u) => u.docId)).toEqual(['doc-A', 'doc-B']);
+  test('FIFO, and claimed then done events with the job and its lease', async () => {
+    const t = setup([job('j2', 'doc-B'), job('j1', 'doc-A')], 3);
+    expect((await t.run()).processed).toBe(2);
+    expect(t.upserted.map((u) => u.docId)).toEqual(['doc-A', 'doc-B']);
+    const [claimed] = t.events.filter((e): e is Extract<WorkerEvent, { type: 'claimed' }> => e.type === 'claimed');
+    expect(claimed.job).toMatchObject({ id: 'j1', docId: 'doc-A', modelKey: 'bge-m3', claimedAt: expect.any(Number), attempts: 1 });
+    const done = t.events.find((e) => e.type === 'done') as Extract<WorkerEvent, { type: 'done' }>;
+    expect(done.durationMs).toBeGreaterThanOrEqual(0);
   });
 
-  it('emits claimed → done events', async () => {
-    const db = freshDb();
-    enqueueIndexJob(db, { docId: 'doc-A', models: MODELS });
-
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 2 };
-    await runWorker('bge-m3', makeDeps(harness));
-
-    const types = harness.events.map((e) => e.type);
-    expect(types).toContain('claimed');
-    expect(types).toContain('done');
-    const doneEvent = harness.events.find((e) => e.type === 'done') as Extract<WorkerEvent, { type: 'done' }>;
-    expect(doneEvent.durationMs).toBeGreaterThanOrEqual(0);
+  test('asks the queue for one job at a time and passes the configured lease', async () => {
+    const claims: unknown[][] = [];
+    const t = setup([job('j1', 'doc-A')], 2, { leaseMs: 90_000 });
+    const real = t.fake.indexing.claim;
+    t.fake.indexing.claim = async (...args) => { claims.push(args); return real(...args); };
+    await t.run();
+    expect(claims[0]).toEqual(['bge-m3', 1, 90_000]);
   });
 });
 
-describe('runWorker — error paths', () => {
-  it('marks job error when embed throws', async () => {
-    const db = freshDb();
-    enqueueIndexJob(db, { docId: 'doc-A', models: MODELS });
+describe('the lease token', () => {
+  test('complete, fail and the doc-missing completion all carry the claimedAt the claim returned', async () => {
+    const t = setup([job('j1', 'doc-A'), job('j2', 'doc-deleted'), job('j3', 'doc-B')], 4, { embed: async (_m, text) => { if (text === TEXTS['doc-B']) throw new Error('boom'); return [1]; } });
+    const seen: unknown[][] = [];
+    const { complete, fail } = t.fake.indexing;
+    t.fake.indexing.complete = async (...args) => { seen.push(['complete', ...args]); return complete(...args); };
+    t.fake.indexing.fail = async (...args) => { seen.push(['fail', ...args]); return fail(...args); };
+    await t.run();
+    const leases = t.fake.rows.map((r) => r.claimed_at);
+    expect(seen).toEqual([['complete', 'j1', leases[0]], ['complete', 'j2', leases[1]], ['fail', 'j3', 'boom', leases[2]]]);
+    expect(leases.every((l) => typeof l === 'number')).toBe(true);
+  });
 
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 2 };
-    const deps = makeDeps(harness, {
-      embed: async () => { throw new Error('Ollama timeout'); },
-    });
-    const stats = await runWorker('bge-m3', deps);
+  test('a job whose lease was lost is not marked done by the stale worker (the queue says false, the loop goes on)', async () => {
+    const t = setup([job('j1', 'doc-A')], 2);
+    t.fake.indexing.complete = async () => false;
+    expect((await t.run()).processed).toBe(1);
+    expect(t.fake.rows[0].status).toBe('claimed');
+  });
+});
 
-    expect(stats.processed).toBe(0);
+describe('error paths', () => {
+  test('embed throws: the job is marked error with the message, nothing is stored', async () => {
+    const t = setup([job('j1', 'doc-A')], 2, { embed: async () => { throw new Error('Ollama timeout'); } });
+    const stats = await t.run();
+    expect(stats).toMatchObject({ processed: 0, errors: 1 });
+    expect(t.upserted).toHaveLength(0);
+    expect(t.fake.rows[0]).toMatchObject({ status: 'error', error: 'Ollama timeout' });
+    expect(t.events.find((e) => e.type === 'error')).toMatchObject({ error: 'Ollama timeout' });
+  });
+
+  test('upsert throws: the job is marked error after the embedding succeeded', async () => {
+    const t = setup([job('j1', 'doc-A')], 2, { upsertVector: async () => { throw new Error('LanceDB write failed'); } });
+    expect((await t.run()).errors).toBe(1);
+    expect(t.fake.embedded).toHaveLength(1);
+    expect(t.fake.rows[0]).toMatchObject({ status: 'error', error: 'LanceDB write failed' });
+  });
+
+  test('one failing job does not poison the worker', async () => {
+    let calls = 0;
+    const t = setup([job('j1', 'doc-B'), job('j2', 'doc-A')], 3, { embed: async (m, text) => { if (++calls === 1) throw new Error('first call fails'); return [1, 2, 3]; } });
+    const stats = await t.run();
+    expect(stats).toMatchObject({ processed: 1, errors: 1 });
+    expect(t.upserted.map((u) => u.docId)).toEqual(['doc-A']);
+  });
+
+  test('a claim that throws (database busy) is logged and the loop goes on', async () => {
+    const t = setup([job('j1', 'doc-A')], 4);
+    const warned: string[] = [];
+    let first = true;
+    const real = t.fake.indexing.claim;
+    const indexing = { ...t.fake.indexing, claim: async (...args: Parameters<typeof real>) => { if (first) { first = false; throw new Error('database is locked'); } return real(...args); } };
+    let checks = 0;
+    const stats = await runWorker('bge-m3', { indexing, embed: async () => [1], upsertVector: async () => {}, isShuttingDown: () => ++checks > 4, pollIntervalMs: 2, log: { warn: (m) => warned.push(m) } });
+    expect(stats.processed).toBe(1);
+    expect(warned).toEqual(['[indexer-daemon] bge-m3: claim failed: database is locked']);
+  });
+
+  test('a fail() that throws is logged; the event still goes out', async () => {
+    const t = setup([job('j1', 'doc-A')], 2, { embed: async () => { throw new Error('boom'); } });
+    t.fake.indexing.fail = async () => { throw new Error('database is locked'); };
+    const warned: string[] = [];
+    const stats = await runWorker('bge-m3', { indexing: t.fake.indexing, embed: async () => { throw new Error('boom'); }, upsertVector: async () => {}, isShuttingDown: (() => { let n = 0; return () => ++n > 2; })(), pollIntervalMs: 2, log: { warn: (m) => warned.push(m) }, onEvent: (e) => t.events.push(e) });
     expect(stats.errors).toBe(1);
-    expect(harness.upserted).toHaveLength(0);
-
-    const row = db.query('SELECT status, error FROM indexing_jobs').get() as { status: string; error: string };
-    expect(row.status).toBe('error');
-    expect(row.error).toBe('Ollama timeout');
-
-    const err = harness.events.find((e) => e.type === 'error') as Extract<WorkerEvent, { type: 'error' }>;
-    expect(err.error).toBe('Ollama timeout');
+    expect(warned[0]).toContain('could not mark j1 failed: database is locked');
+    expect(t.events.find((e) => e.type === 'error')).toMatchObject({ error: 'boom' });
   });
 
-  it('marks job error when upsertVector throws', async () => {
-    const db = freshDb();
-    enqueueIndexJob(db, { docId: 'doc-A', models: MODELS });
-
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 2 };
-    const deps = makeDeps(harness, {
-      upsertVector: async () => { throw new Error('LanceDB write failed'); },
-    });
-    const stats = await runWorker('bge-m3', deps);
-
-    expect(stats.errors).toBe(1);
-    expect(harness.embedded).toHaveLength(1);  // embedding succeeded before write failed
-
-    const row = db.query('SELECT status, error FROM indexing_jobs').get() as { status: string; error: string };
-    expect(row.status).toBe('error');
-    expect(row.error).toBe('LanceDB write failed');
-  });
-
-  it('continues processing after one job errors (does not poison the worker)', async () => {
-    const db = freshDb();
-    enqueueIndexJob(db, { docId: 'doc-fail', models: MODELS });
-    enqueueIndexJob(db, { docId: 'doc-A', models: MODELS });
-
-    let callCount = 0;
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 3 };
-    const deps = makeDeps(harness, {
-      embed: async (model, text) => {
-        callCount++;
-        if (callCount === 1) throw new Error('first call fails');
-        harness.embedded.push({ model, text });
-        return new Array(1024).fill(0);
-      },
-    });
-    const stats = await runWorker('bge-m3', deps);
-
-    expect(stats.processed).toBe(1);
-    expect(stats.errors).toBe(1);
-    expect(harness.upserted).toHaveLength(1);
-    expect(harness.upserted[0].docId).toBe('doc-A');
+  test('an observer that throws does not stop the queue', async () => {
+    const t = setup([job('j1', 'doc-A')], 2, { onEvent: () => { throw new Error('subscriber bug'); } });
+    expect((await t.run()).processed).toBe(1);
   });
 });
 
-describe('runWorker — doc-missing graceful handling', () => {
-  it('marks job done (no embed/upsert) when doc text is null', async () => {
-    const db = freshDb();
-    enqueueIndexJob(db, { docId: 'doc-deleted', models: MODELS });
-
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 2 };
-    const stats = await runWorker('bge-m3', makeDeps(harness));
-
-    expect(stats.processed).toBe(1);
-    expect(stats.errors).toBe(0);
-    expect(harness.embedded).toHaveLength(0);  // no embed call
-    expect(harness.upserted).toHaveLength(0);
-
-    const row = db.query('SELECT status FROM indexing_jobs').get() as { status: string };
-    expect(row.status).toBe('done');
-
-    const types = harness.events.map((e) => e.type);
-    expect(types).toContain('doc_missing');
-    expect(types).toContain('claimed');
+describe('a document that is gone', () => {
+  test('the job is done without embedding or storing, and doc_missing is announced', async () => {
+    const t = setup([job('j1', 'doc-deleted')], 2);
+    expect(await t.run()).toMatchObject({ processed: 1, errors: 0 });
+    expect(t.fake.embedded).toHaveLength(0);
+    expect(t.upserted).toHaveLength(0);
+    expect(t.fake.rows[0].status).toBe('done');
+    expect(t.events.map((e) => e.type)).toEqual(['claimed', 'doc_missing', 'idle']);
   });
 });
 
-describe('runWorker — shutdown', () => {
-  it('exits cleanly when isShuttingDown() returns true', async () => {
-    const db = freshDb();
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 0 };
-    const stats = await runWorker('bge-m3', makeDeps(harness));
-    expect(stats.processed).toBe(0);
-    expect(stats.emptyPolls).toBe(0);  // shutdown checked BEFORE first claim
+describe('shutdown, an empty queue, model isolation', () => {
+  test('exits before the first claim when already shutting down', async () => {
+    const t = setup([job('j1', 'doc-A')], 0);
+    expect(await t.run()).toMatchObject({ processed: 0, emptyPolls: 0 });
+    expect(t.fake.calls.claim).toBeUndefined();
+    expect(t.fake.rows[0].status).toBe('pending');
   });
 
-  it('processes in-flight job to completion before exiting on next loop check', async () => {
-    const db = freshDb();
-    enqueueIndexJob(db, { docId: 'doc-A', models: MODELS });
-
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 1 };
-    const stats = await runWorker('bge-m3', makeDeps(harness));
-
-    // First iteration: shutdown check returns false → job processed
-    // Second iteration: shutdown check returns true → exit
-    expect(stats.processed).toBe(1);
-    expect(harness.upserted).toHaveLength(1);
+  test('a job in hand is finished before the loop checks again', async () => {
+    const t = setup([job('j1', 'doc-A')], 1);
+    expect((await t.run()).processed).toBe(1);
   });
-});
 
-describe('runWorker — empty queue', () => {
-  it('counts empty polls and emits idle events', async () => {
-    const db = freshDb();
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 3 };
-    const stats = await runWorker('bge-m3', makeDeps(harness));
-
-    expect(stats.processed).toBe(0);
-    expect(stats.emptyPolls).toBeGreaterThan(0);
-    const types = harness.events.map((e) => e.type);
-    expect(types).toContain('idle');
+  test('an empty queue counts polls and announces idle', async () => {
+    const t = setup([], 3);
+    const stats = await t.run();
+    expect(stats.emptyPolls).toBe(3);
+    expect(t.events.map((e) => e.type)).toEqual(['idle', 'idle', 'idle']);
   });
-});
 
-describe('runWorker — model isolation (plug-play)', () => {
-  it('only processes jobs for its own model_key', async () => {
-    const db = freshDb();
-    enqueueIndexJob(db, { docId: 'doc-A', modelKey: 'bge-m3', models: { 'bge-m3': { collection: 'c1' }, qwen3: { collection: 'c2' } } });
-    enqueueIndexJob(db, { docId: 'doc-B', modelKey: 'qwen3', models: { 'bge-m3': { collection: 'c1' }, qwen3: { collection: 'c2' } } });
-
-    const harness: TestHarness = { db, embedded: [], upserted: [], events: [], shutdownAfter: 3 };
-    const stats = await runWorker('bge-m3', makeDeps(harness));
-
-    expect(stats.processed).toBe(1);
-    expect(harness.upserted[0].docId).toBe('doc-A');
-    // qwen3 job should still be pending
-    const qwenRow = db.query('SELECT status FROM indexing_jobs WHERE model_key = ?').get('qwen3') as { status: string };
-    expect(qwenRow.status).toBe('pending');
+  test('only its own model_key: the other model\'s job stays pending', async () => {
+    const t = setup([job('j1', 'doc-A'), job('j2', 'doc-B', { model_key: 'qwen3', collection: MODELS.qwen3.collection })], 3);
+    expect((await t.run()).processed).toBe(1);
+    expect(t.fake.rows.map((r) => `${r.id}:${r.status}`)).toEqual(['j1:done', 'j2:pending']);
   });
 });

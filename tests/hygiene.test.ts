@@ -12,8 +12,8 @@ test('no IP addresses or tailnet names', () => {
   for (const f of text) expect([f, /\b100\.\d+\.\d+\.\d+\b|\b192\.168\.|ts\.net|netbird|wireguard/i.test(fs.readFileSync(f, 'utf8'))]).toEqual([f, false]);
 });
 
-test('no test opens the live data folder: only settings.ts and the settings test may name it', () => {
-  const allowed = ['settings.ts', 'settings.test.ts', 'setup.ts', 'README.md', 'PHASE-B.md', 'bunfig.toml', 'plugin.json'];
+test('no test opens the live data folder: only setup.ts (which moves it away) and the README may name it', () => {
+  const allowed = ['setup.ts', 'README.md', 'bunfig.toml'];
   for (const f of text) if (!allowed.includes(path.basename(f))) expect([f, fs.readFileSync(f, 'utf8').includes('.arra-oracle-v2')]).toEqual([f, false]);
 });
 
@@ -21,12 +21,19 @@ test('no source or test file is over 250 lines', () => {
   for (const f of text.filter((x) => x.endsWith('.ts'))) expect([path.relative(ROOT, f), fs.readFileSync(f, 'utf8').split('\n').length <= 251]).toEqual([path.relative(ROOT, f), true]);
 });
 
-test('the shipped plugin.json is safe by default', () => {
+test('the shipped plugin.json is safe by default, and runs in process', () => {
   const plugin = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin.json'), 'utf8'));
   expect(plugin.name).toBe('indexer-daemon');
-  expect(plugin.server.autostart).toBe(false);
   expect(plugin.config.claim).toBe(false);
-  expect(plugin.config.learnWatcher).toBe(false);
-  expect(plugin.server.healthPath).toBe('/health');
-  expect(plugin.config.port).not.toBe(47779);
+  expect(plugin.server).toBeUndefined();
+});
+
+test('no source file reaches into arra: no @/ import, no ARRA_CORE_SRC, no side process left', () => {
+  for (const f of text.filter((x) => x.endsWith('.ts') && !x.includes(`${path.sep}tests${path.sep}`) && !x.includes(`${path.sep}scripts${path.sep}`) && !x.endsWith('plugin-sdk.d.ts'))) {
+    expect([path.relative(ROOT, f), /from ['"]@\/|ARRA_CORE_SRC|Bun\.serve|bun:sqlite/.test(fs.readFileSync(f, 'utf8'))]).toEqual([path.relative(ROOT, f), false]);
+  }
+});
+
+test('plugin-sdk.d.ts is the one the host of its pin generates (SDK 0.2.4)', () => {
+  expect(fs.readFileSync(path.join(ROOT, 'plugin-sdk.d.ts'), 'utf8')).toContain("SDK_VERSION: '0.2.4'");
 });

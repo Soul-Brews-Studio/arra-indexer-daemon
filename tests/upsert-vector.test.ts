@@ -23,11 +23,10 @@ const MODELS = { 'bge-m3': { collection: 'oracle_bge_m3' }, nomic: { collection:
  * A store that behaves like the LanceDB adapter after #2796's `mergeInsert`: writing an
  * existing id REPLACES that row rather than appending a second one.
  */
-function fakeStore(opts: { name?: string } = {}) {
+function fakeStore() {
   const rows: Row[] = [];
   const calls: string[] = [];
   const store: UpsertCapableStore = {
-    name: opts.name ?? 'fake-lancedb',
     async addDocuments(docs) {
       calls.push('add');
       for (const doc of docs as Row[]) {
@@ -44,8 +43,8 @@ function fakeStore(opts: { name?: string } = {}) {
 const EMBED_OF_EMPTY = [0, 0, 0, 0];
 const REAL_VECTOR = [0.11, -0.42, 0.87, 0.03];
 
-function harness(opts: { name?: string } = {}) {
-  const fake = fakeStore(opts);
+function harness() {
+  const fake = fakeStore();
   const upsert = makeUpsertVector({
     models: MODELS,
     getStore: async () => fake.store,

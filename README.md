@@ -1,6 +1,6 @@
 # indexer-daemon
 
-The vector indexing worker of [arra-oracle](https://github.com/Soul-Brews-Studio/arra-oracle-v3), as a plugin. It runs as a side process (the `server` slot): it claims jobs from the `indexing_jobs` queue, embeds each document, writes the vector, and answers a small control API (`/health`, `/index`, `/jobs`, `/events`, `/drain`) on a port of its own. **It claims nothing until you set `claim` to `true`.**
+The vector indexing worker of [arra-oracle](https://github.com/Soul-Brews-Studio/arra-oracle-v3), as a plugin that runs **inside arra's process** (no side process). It claims jobs from the `indexing_jobs` queue, embeds each document, writes the vector, and answers a small control API (`health`, `index`, `jobs`, `events`, `drain`). **It claims nothing until you set `claim` to `true`.**
 
 ## Install
 
@@ -11,67 +11,62 @@ arra plugin install Soul-Brews-Studio/arra-indexer-daemon
 
 Update: `maw plugin update indexer-daemon`
 
+Needs arra with plugin SDK 0.2.4 (`host.indexing` with its worker half, `host.vector`): `GET /api/plugins/sdk` says which.
+
 ## Quick start
 
-Installing it changes nothing: `autostart` is off and `claim` is `false`. Look at a queue without touching it (the first request to the plugin's path starts the process, and with `claim: false` it only serves the API):
+Installing it changes nothing: `claim` is `false`. Look at a queue without touching it, and add a job:
 
 ```
-curl -s 'http://127.0.0.1:47778/api/plugins/indexer-daemon/server/jobs?status=pending&limit=5'
-curl -s -X POST http://127.0.0.1:47778/api/plugins/indexer-daemon/server/index \
+curl -s 'http://127.0.0.1:47778/api/indexer-daemon/health'
+curl -s 'http://127.0.0.1:47778/api/indexer-daemon/jobs?status=pending&limit=5'
+curl -s -X POST http://127.0.0.1:47778/api/indexer-daemon/index \
   -H 'content-type: application/json' -d '{"doc_id":"some-doc","model_key":"bge-m3"}'
 ```
 
-To start embedding, point it at arra's source (the embedder and vector store come from there until the host API has them), then edit `plugin.json` and restart the plugin:
-
-```
-export ARRA_CORE_SRC=/path/to/arra-oracle-v3/src
-# plugin.json: "config": { "claim": true, ... }
-```
+To start embedding, set `claim` to `true` on the Plugins page (or in `plugin.json`) and reload the plugin: the workers start in `init` and stop in `destroy`.
 
 | route | answers |
 |---|---|
-| `GET /health` | `{ status: "ok", service: "arra-indexer", shutting_down, queue_depth: { <model>: n }, models: [...] }` |
-| `POST /index` | `{ doc_id, model_key? }` gives `{ jobs: [...] }`; `503 { error: "shutting down" }` while draining, `400` on bad input |
-| `GET /jobs` | `?status=pending\|claimed\|done\|error&model=&limit=` (default 100, at most 1000) gives `{ jobs, count }` |
-| `GET /events` | Server-Sent Events: `claimed`, `done`, `error`, `doc_missing`, `idle`, and a `heartbeat` every 15 s |
-| `POST /drain` | `{ status: "draining" }`: stop taking work, finish the job in hand |
+| `GET /api/indexer-daemon/health` | `{ status: "ok", service: "arra-indexer", shutting_down, queue_depth: { <model>: n }, models: [...] }` |
+| `POST /api/indexer-daemon/index` | `{ doc_id, model_key? }` gives `{ jobs: [...] }`; `503 { error: "shutting down" }` while draining, `400` on bad input |
+| `GET /api/indexer-daemon/jobs` | `?status=pending\|claimed\|done\|error&model=&limit=` (default 100, at most 1000) gives `{ jobs, count }` |
+| `GET /api/indexer-daemon/events` | Server-Sent Events: `claimed`, `done`, `error`, `doc_missing`, `idle`, and a `heartbeat` every 15 s |
+| `POST /api/indexer-daemon/drain` | `{ status: "draining" }`: stop taking work, finish the job in hand; a reload starts fresh |
 
-The paths, verbs, JSON and status codes are the ones arra's own daemon answered before it became a plugin (`tests/parity-api.test.ts` runs both side by side). There is no `/api` prefix on the daemon's own port.
+The JSON, status codes and SSE frames are the ones arra's own indexer daemon answered before it became a plugin: `tests/golden/` holds what it answered (39 requests and the event stream, recorded before core dropped it) and `tests/golden.test.ts` holds the plugin to it.
 
 ## Configuration
 
-Read from the `config` block of `plugin.json` (checked by its `configSchema`) at start. A side process does not receive the values the Plugins page saves, so edit the file and restart the plugin.
+`config` of `plugin.json` (checked by its `configSchema`), with what the Plugins page saved on top.
 
 | key | default | meaning |
 |---|---|---|
-| `claim` | `false` | **must be the boolean `true`** for any worker, prune or watcher to start. Anything else (`"true"`, `1`, missing) is off |
-| `port` | `47781` | used when run by hand. Under arra the loader's `ARRA_PLUGIN_PORT` wins, then `INDEXER_PORT`, `PORT`, this |
-| `host` | `127.0.0.1` | `INDEXER_HOST` overrides |
-| `dbPath` | `ORACLE_DB_PATH`, else `<ORACLE_DATA_DIR>/oracle.db` | the database; it is opened read-write and must exist (a wrong path does not create an empty one) |
-| `models` | from `vector-server.json` (needs `ARRA_CORE_SRC`) | `{ "<model_key>": { "collection": "..." } }` |
-| `pollIntervalMs` | `1000` | sleep between empty-queue polls |
+| `claim` | `false` | **must be the boolean `true`** for any worker or prune to start. Anything else (`"true"`, `1`, missing) is off, and a non-boolean is refused by name in the log |
+| `pollIntervalMs` | `1000` | sleep between polls of an empty queue |
 | `pruneKeepDays` | `7` | finished (`done`) jobs older than this are removed hourly, only while `claim` is true |
-| `learnWatcher` | `false` | also watch `ψ/learn`, `ψ/memory/learnings` and project `ψ` dirs (needs `ARRA_CORE_SRC` and `claim`) |
-| `repoRoot` | `ORACLE_REPO_ROOT`, else the data dir | where `ψ/` lives, for the learn watcher |
+| `leaseMs` | `600000` | a job another worker claimed longer ago than this is taken over (core's default, 10 minutes) |
 
-Environment: `ARRA_CORE_SRC` (arra's `src/` folder), `ORACLE_DB_PATH`, `ORACLE_DATA_DIR`, `ARRA_PLUGIN_PORT`, `INDEXER_PORT`, `INDEXER_HOST`.
+The models come from arra's own vector config (`vector-server.json`), one worker each. There is no port, database path or `ARRA_CORE_SRC` any more: the plugin uses `ctx.host`, never core's files.
 
 ## Safety: why `claim` exists
 
-A queue can hold a long pile of old pending jobs. The first worker to start would embed every one of them. So:
+A queue can hold a long pile of old pending jobs (the one this was built against holds 524,191 from August). The first worker to start would embed every one of them. So:
 
-- `autostart` is `false`. That is not enough on its own: arra starts a server-slot plugin on the first request to `/api/plugins/indexer-daemon/server/*`, so the process can start anyway.
-- `claim` is `false`. With it, the process serves the API, shows the queue and enqueues on `POST /index`, and claims, embeds, prunes and watches nothing. Turning it on is a deliberate edit of `plugin.json`.
-- `claim: true` without an embedder (no `ARRA_CORE_SRC`) refuses to start and exits 1 instead of guessing.
+- `claim` is `false` by default. With it, the plugin serves the API, shows the queue and enqueues on `POST /index`, and claims, embeds and prunes nothing. Turning it on is a deliberate edit.
+- The only code path that starts a worker is `startWorkers` in `daemon.ts`, called from `init`, and it returns at once unless `claim === true`. Installing, loading, reloading and calling a route never reach it. `tests/guard.test.ts` counts every host call with `claim` off (none), and `tests/loader.test.ts` runs the same against arra's real queue on a temp database.
+- Before turning `claim` on for a database with an old queue, decide: drain it on purpose (hours of embedding), or cancel it first with `arra-indexer cancel` (rows kept, never retried).
 - Tests never open a real database: `tests/setup.ts` moves `HOME` and the data dir to a temp folder.
 
 ## Notes
 
-- **Port.** The old daemon listened on 47779, which is also arra's canvas default (`DEFAULT_CANVAS_PORT`). The default here is 47781. Under arra the loader gives a free port and the routes are at `/api/plugins/indexer-daemon/server/...`. By hand, `INDEXER_PORT` still works.
-- **`/health` behind arra.** The loader answers `/api/plugins/indexer-daemon/server/health` itself (its own status: `{ ok, healthy, ... }`), so the daemon's `queue_depth` is read from its own port, or from `/jobs`.
-- **The queue is core's.** `indexing_jobs` is a core table (four core writers feed it). The daemon reaches it through one file, `sqlite-store.ts`, which runs the same SQL as core's `src/indexer/jobs.ts`; `tests/parity-jobs.test.ts` fails if core's claim, lease or backoff rules move.
-- **Errors.** Like the old daemon, any error and any unknown path answers `500 { "error": "..." }` (including `NOT_FOUND`), and a body Elysia's validator rejects gives a 500 whose message starts the same way (`type`, `on`, `property`, `message`, `summary`).
-- **Learn watcher.** Off by default. `arra-watcher` already watches `ψ/learn`; two watchers of one folder can double-queue. See `PHASE-B.md`.
+- **Where the URLs are.** The old daemon ran on its own port (47779, also arra's canvas default) with no `/api` prefix: `/health`, `/index`, `/jobs`, `/events`, `/drain`. Arra never served those paths itself, and generic root names on a shared server invite clashes, so the plugin serves them under `/api/indexer-daemon/`. To use other paths, edit `apiRoutes` in `plugin.json`: nothing else names them.
+- **Answers that differ from the old daemon.** `POST /index` goes through `host.indexing.enqueue`: it queues a document that exists and is not already pending or claimed for the model, and adds `skipped` and `errors` to `{ jobs }` when there is something to say (the old daemon queued any id, even one with no document). A request arra's router refuses before any handler is a 400 `Bad Request` for an unparsable JSON body (the daemon: 500 `{ error }`, and `/drain` with such a body: 200), and `OPTIONS` is 404.
+- **The queue is core's.** `indexing_jobs` is a core table. The plugin never writes it: claim, lease, backoff, done, error, prune, list and depth are `host.indexing`, each one call onto core's `src/indexer/jobs.ts`. The text it embeds is `host.indexing.docText`, the stored original from `oracle_fts` (what the old worker embedded), not `host.documents.get`, which reads the file on disk first.
+- **Writing vectors.** `host.vector.embed` then `connect(model).addDocuments` with the precomputed vector and the text it came from (#2806); the engine is whatever `vector-server.json` names.
+- **Learn watcher.** Gone from this plugin: `arra-watcher` owns watching `ψ/learn`, so no folder has two watchers.
+- **More than one process.** The stdio MCP server and short CLI commands load plugins too, so each runs `init`. A claim is atomic, so two workers share the queue instead of repeating work; keep `claim` off where you do not want a worker.
+- **Errors.** Like the old daemon, an error inside a route answers `500 { "error": "..." }`; a body the old validator rejected gives a 500 whose message starts the same way (`type`, `on`, `property`, `message`, `summary`).
 
 ## Development
 
@@ -80,5 +75,7 @@ git clone https://github.com/Soul-Brews-Studio/arra-indexer-daemon
 cd arra-indexer-daemon
 just test      # bun test --isolate tests/ , temp folders only
 just check     # files parse, tsc, plugin.json, no file over 250 lines
-ARRA_CORE_SRC=/path/to/arra-oracle-v3/src just test   # adds the parity suites against core's own code
+ARRA_CORE_SRC=/path/to/arra-oracle-v3/src just test   # adds tests/loader.test.ts: arra's own loader and real queue on a temp database
 ```
+
+`scripts/record-golden.ts` records what a core that still had `src/routes/indexer-daemon` answered; it cannot run against a core that dropped it, which is why its output is checked in.

@@ -12,7 +12,6 @@
 
 /** The slice of `VectorStoreAdapter` this step needs. */
 export interface UpsertCapableStore {
-  readonly name: string;
   addDocuments(
     docs: Array<{ id: string; document: string; metadata: Record<string, string | number>; vector?: number[] }>,
   ): Promise<void>;
