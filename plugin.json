@@ -1,0 +1,75 @@
+{
+  "name": "indexer-daemon",
+  "version": "0.1.0",
+  "sdk": "^0.2.0",
+  "entry": "serve.ts",
+  "tier": "extra",
+  "description": "Vector indexing worker for arra-oracle: claims indexing_jobs, embeds, writes vectors. Its control API (/health, /index, /jobs, /events, /drain) answers on its own port. Claims nothing until config.claim is true.",
+  "server": {
+    "command": "bun",
+    "args": [
+      "serve.ts"
+    ],
+    "healthPath": "/health",
+    "autostart": false
+  },
+  "config": {
+    "claim": false,
+    "port": 47781,
+    "pollIntervalMs": 1000,
+    "pruneKeepDays": 7,
+    "learnWatcher": false
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "claim": {
+        "type": "boolean",
+        "default": false,
+        "description": "must be true for the daemon to claim jobs and embed. False: it serves the control API and touches no job"
+      },
+      "port": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 65535,
+        "default": 47781,
+        "description": "used when run by hand; arra's loader passes its own port"
+      },
+      "host": {
+        "type": "string",
+        "default": "127.0.0.1",
+        "description": "interface to listen on; INDEXER_HOST overrides"
+      },
+      "dbPath": {
+        "type": "string",
+        "description": "oracle.db; default ORACLE_DB_PATH, else <ORACLE_DATA_DIR>/oracle.db"
+      },
+      "repoRoot": {
+        "type": "string",
+        "description": "where psi/ lives (learn watcher); default ORACLE_REPO_ROOT, else the data dir"
+      },
+      "models": {
+        "type": "object",
+        "description": "model_key -> { collection }, used when arra's source is not given (ARRA_CORE_SRC)"
+      },
+      "pollIntervalMs": {
+        "type": "integer",
+        "minimum": 10,
+        "default": 1000,
+        "description": "sleep (ms) between polls of an empty queue"
+      },
+      "pruneKeepDays": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 7,
+        "description": "finished (done) jobs older than this are removed hourly, only while claim is true"
+      },
+      "learnWatcher": {
+        "type": "boolean",
+        "default": false,
+        "description": "also watch psi/learn, psi/memory/learnings and project psi dirs (needs ARRA_CORE_SRC; claim true)"
+      }
+    },
+    "additionalProperties": false
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "arra-indexer-daemon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Vector indexing worker for arra-oracle, as a plugin server",
+  "devDependencies": { "bun-types": "latest", "typescript": "^5.6.0" }
+}

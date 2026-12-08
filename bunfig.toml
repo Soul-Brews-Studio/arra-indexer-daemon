@@ -1,0 +1,4 @@
+[test]
+# Every test runs against a temp data dir: HOME and ORACLE_DATA_DIR point at a temp folder, so nothing here can reach ~/.arra-oracle-v2.
+preload = ["./tests/setup.ts"]
+isolate = true
