@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createDaemon, type DaemonOptions, type VectorBackend } from '../daemon.ts';
 import { createSqliteStore } from '../sqlite-store.ts';
-import { MODELS, freshDb, insertJob } from './helpers.ts';
+import { MODELS, freshDb, insertJob, tempDir } from './helpers.ts';
 
 const quiet = { log: () => {}, warn: () => {} };
 const daemons: Array<ReturnType<typeof createDaemon>> = [];
@@ -112,6 +112,24 @@ describe('claim on', () => {
     expect(stored).toEqual([{ collection: MODELS['bge-m3'].collection, docId: 'doc-1', text: 'hello vector world' }]);
     expect(jobs.count).toBe(1);
     expect(jobs.jobs[0].doc_id).toBe('doc-1');
+  });
+
+  test('learnWatcher true starts the watcher on the source it is given; false never asks for the source', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const root = tempDir('guard-learn-');
+    fs.mkdirSync(path.join(root, 'ψ', 'learn'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'ψ', 'learn', 'a.md'), '# a');
+    const stored: string[] = [];
+    const learnSource = () => ({ existingIds: () => [], store: (_r: string, f: string) => { stored.push(path.basename(f)); return ['id']; }, enqueue: () => 1 });
+    const on = setup(true, { learnSource, settings: { claim: true, pollIntervalMs: 10, pruneKeepDays: 7, learnWatcher: true, repoRoot: root } });
+    on.daemon.startWorkers();
+    for (let i = 0; i < 50 && !stored.length; i++) await Bun.sleep(20); // the boot scan stores a.md
+    expect(stored).toEqual(['a.md']);
+    const asked = { n: 0 };
+    const off = setup(true, { learnSource: () => { asked.n++; return learnSource(); }, settings: { claim: true, pollIntervalMs: 10, pruneKeepDays: 7, learnWatcher: false, repoRoot: root } });
+    off.daemon.startWorkers();
+    expect(asked.n).toBe(0);
   });
 
   test('drain stops the workers: nothing is claimed after it', async () => {
