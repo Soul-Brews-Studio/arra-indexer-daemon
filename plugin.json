@@ -1,6 +1,6 @@
 {
   "name": "indexer-daemon",
-  "version": "0.2.0",
+  "version": "26.12.8-alpha.1436",
   "sdk": "^0.2.4",
   "entry": "./index.ts",
   "tier": "extra",

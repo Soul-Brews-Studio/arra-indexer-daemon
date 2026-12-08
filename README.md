@@ -79,3 +79,5 @@ ARRA_CORE_SRC=/path/to/arra-oracle-v3/src just test   # adds tests/loader.test.t
 ```
 
 `scripts/record-golden.ts` records what a core that still had `src/routes/indexer-daemon` answered; it cannot run against a core that dropped it, which is why its output is checked in.
+
+Versioning: CalVer `yy.m.d-alpha.HMM`, `just calver` to bump.

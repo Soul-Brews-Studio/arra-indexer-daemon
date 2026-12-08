@@ -25,3 +25,7 @@ install:
     mkdir -p "$dest"
     rsync -a --exclude .git --exclude node_modules --exclude tests --exclude scripts ./ "$dest/"
     echo "installed: $dest (claim is false: it serves its API and claims nothing until config.claim is true)"
+
+# bump the CalVer version (yy.m.d-alpha.HMM) in plugin.json and package.json; `just calver --check` only prints
+calver *ARGS:
+    bun scripts/calver.ts {{ARGS}}

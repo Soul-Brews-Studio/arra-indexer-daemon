@@ -1,6 +1,6 @@
 {
   "name": "arra-indexer-daemon",
-  "version": "0.2.0",
+  "version": "26.12.8-alpha.1436",
   "private": true,
   "type": "module",
   "description": "Vector indexing worker for arra-oracle, as an in-process plugin",
