@@ -17,7 +17,7 @@ export interface DaemonHostFull {
 }
 
 export interface DaemonOptions {
-  settings: Pick<Settings, 'claim' | 'pollIntervalMs' | 'pruneKeepDays' | 'leaseMs'>;
+  settings: Pick<Settings, 'claim' | 'pollIntervalMs' | 'pruneKeepDays' | 'leaseMs'> & Partial<Pick<Settings, 'models' | 'batch'>>;
   heartbeatMs?: number;
   log?: Pick<Console, 'log' | 'warn'>;
 }
@@ -47,15 +47,16 @@ export function createDaemon(options: DaemonOptions) {
     const models = await host.vector.models();
     const keys = Object.keys(models);
     if (keys.length === 0) throw new Error('config.claim is true but no embedding model is configured (vector-server.json)');
+    const wanted = settings.models?.length ? settings.models : keys;
+    const unknown = wanted.filter((key) => !keys.includes(key));
+    if (unknown.length) throw new Error(`config.models names ${unknown.map((key) => `"${key}"`).join(', ')}, which is not configured; configured models: ${keys.join(', ')}`);
     const upsertVector = makeUpsertVector({ models, getStore: (modelKey) => host.vector.connect(modelKey) });
-    const embed = async (modelKey: string, text: string) => {
-      const [vector] = await host.vector.embed([text], { model: modelKey, type: 'passage' });
-      return vector;
-    };
+    const embedBatch = (modelKey: string, texts: string[]) => host.vector.embed(texts, { model: modelKey, type: 'passage' });
+    const embed = async (modelKey: string, text: string) => (await embedBatch(modelKey, [text]))[0];
 
-    for (const modelKey of keys) {
+    for (const modelKey of wanted) {
       workers.push(runWorker(modelKey, {
-        indexing: host.indexing, embed, upsertVector, isShuttingDown: () => shuttingDown, onEvent: bus.publish,
+        indexing: host.indexing, embed, embedBatch, batch: settings.batch, upsertVector, isShuttingDown: () => shuttingDown, onEvent: bus.publish,
         pollIntervalMs: settings.pollIntervalMs, leaseMs: settings.leaseMs, log,
       }));
       log.log(`[indexer-daemon] worker started for model: ${modelKey}`);
@@ -71,7 +72,7 @@ export function createDaemon(options: DaemonOptions) {
     void prune();
     pruneTimer = setInterval(() => void prune(), 60 * 60_000);
     pruneTimer.unref?.();
-    return { claiming: true, models: keys };
+    return { claiming: true, models: wanted };
   }
 
   /** Stop taking work, give in-flight jobs up to `graceMs`, stop the timer. */
