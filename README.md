@@ -46,7 +46,7 @@ The JSON, status codes and SSE frames are the ones arra's own indexer daemon ans
 | `pollIntervalMs` | `1000` | sleep between polls of an empty queue |
 | `pruneKeepDays` | `7` | finished (`done`) jobs older than this are removed hourly, only while `claim` is true |
 | `leaseMs` | `600000` | a job another worker claimed longer ago than this is taken over (core's default, 10 minutes) |
-| `models` | `[]` | model keys to run a worker for; empty means every key of `vector-server.json`. A key that is not configured refuses to claim (logged, with the configured keys listed). Use it to fill one model without starting the pile of another, e.g. `["gemma-ane"]` |
+| `models` | `""` | comma-separated model keys to run a worker for (`"gemma-ane, bge-m3"`; spaces and repeats are ignored; the Plugins catalog keeps scalar settings only, hence a string, though a JSON array from an old config is still read); empty means every key of `vector-server.json`. A key that is not configured refuses to claim (logged, with the configured keys listed). Use it to fill one model without starting the pile of another, e.g. `"gemma-ane"` |
 | `batch` | `16` | `1` to `100`: a worker claims up to this many jobs in one call and embeds their texts in one `host.vector.embed` call. If that call throws, the batch is retried text by text, so one bad text marks only its own job `error`. A deleted document still completes as `doc_missing`, per job. `1` is one job at a time |
 
 The models come from arra's own vector config (`vector-server.json`), one worker each (only the ones in `models`, when set). There is no port, database path or `ARRA_CORE_SRC` any more: the plugin uses `ctx.host`, never core's files.

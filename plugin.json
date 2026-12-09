@@ -19,7 +19,7 @@
     "pollIntervalMs": 1000,
     "pruneKeepDays": 7,
     "leaseMs": 600000,
-    "models": [],
+    "models": "",
     "batch": 16
   },
   "configSchema": {
@@ -50,11 +50,9 @@
         "description": "a job another worker claimed longer ago than this (ms) is taken over; core's lease is 10 minutes"
       },
       "models": {
-        "type": "array",
-        "items": { "type": "string", "minLength": 1 },
-        "uniqueItems": true,
-        "default": [],
-        "description": "model keys to run a worker for (keys of vector-server.json); empty = every configured model. A key that is not configured refuses to start, listing the configured ones"
+        "type": "string",
+        "default": "",
+        "description": "comma-separated model keys (keys of vector-server.json); empty = every configured model. A key that is not configured refuses to start, listing the configured ones"
       },
       "batch": {
         "type": "integer",
