@@ -5,7 +5,7 @@ import manifest from '../plugin.json';
 
 describe('checkSettings', () => {
   test('defaults: not claiming, a second between polls, seven days, core\'s ten-minute lease', () => {
-    expect(checkSettings({})).toEqual({ claim: false, pollIntervalMs: 1000, pruneKeepDays: 7, leaseMs: 600_000 });
+    expect(checkSettings({})).toEqual({ claim: false, pollIntervalMs: 1000, pruneKeepDays: 7, leaseMs: 600_000, models: undefined, batch: 16 });
     expect(checkSettings(undefined)).toEqual(checkSettings({}));
   });
 
@@ -27,6 +27,18 @@ describe('checkSettings', () => {
     expect(() => checkSettings({ leaseMs: 999 })).toThrow('config.leaseMs');
     expect(() => checkSettings({ leaseMs: 86_400_001 })).toThrow('config.leaseMs');
     expect(() => checkSettings({ leaseMs: '600000' })).toThrow('config.leaseMs');
+  });
+
+  test('models: unset or empty is every model; a list is kept, deduplicated; anything else is refused by name', () => {
+    expect(checkSettings({ models: [] }).models).toBeUndefined();
+    expect(checkSettings({ models: ['gemma-ane', 'gemma-ane'] }).models).toEqual(['gemma-ane']);
+    for (const models of ['gemma-ane', [1], [''], {}, null]) expect(() => checkSettings({ models })).toThrow('config.models must be an array of model keys');
+  });
+
+  test('batch is an integer from 1 to 100 (host.indexing.claim\'s maximum)', () => {
+    expect(checkSettings({ batch: 1 }).batch).toBe(1);
+    expect(checkSettings({ batch: 100 }).batch).toBe(100);
+    for (const batch of [0, 101, 1.5, '16', null]) expect(() => checkSettings({ batch })).toThrow('config.batch must be an integer from 1 to 100');
   });
 
   test('a key the plugin does not have (the 0.1.0 side-process keys included) is refused by name', () => {

@@ -46,8 +46,10 @@ The JSON, status codes and SSE frames are the ones arra's own indexer daemon ans
 | `pollIntervalMs` | `1000` | sleep between polls of an empty queue |
 | `pruneKeepDays` | `7` | finished (`done`) jobs older than this are removed hourly, only while `claim` is true |
 | `leaseMs` | `600000` | a job another worker claimed longer ago than this is taken over (core's default, 10 minutes) |
+| `models` | `[]` | model keys to run a worker for; empty means every key of `vector-server.json`. A key that is not configured refuses to claim (logged, with the configured keys listed). Use it to fill one model without starting the pile of another, e.g. `["gemma-ane"]` |
+| `batch` | `16` | `1` to `100`: a worker claims up to this many jobs in one call and embeds their texts in one `host.vector.embed` call. If that call throws, the batch is retried text by text, so one bad text marks only its own job `error`. A deleted document still completes as `doc_missing`, per job. `1` is one job at a time |
 
-The models come from arra's own vector config (`vector-server.json`), one worker each. There is no port, database path or `ARRA_CORE_SRC` any more: the plugin uses `ctx.host`, never core's files.
+The models come from arra's own vector config (`vector-server.json`), one worker each (only the ones in `models`, when set). There is no port, database path or `ARRA_CORE_SRC` any more: the plugin uses `ctx.host`, never core's files.
 
 ## Safety: why `claim` exists
 
@@ -63,7 +65,7 @@ A queue can hold a long pile of old pending jobs (the one this was built against
 - **Where the URLs are.** The old daemon ran on its own port (47779, also arra's canvas default) with no `/api` prefix: `/health`, `/index`, `/jobs`, `/events`, `/drain`. Arra never served those paths itself, and generic root names on a shared server invite clashes, so the plugin serves them under `/api/indexer-daemon/`. To use other paths, edit `apiRoutes` in `plugin.json`: nothing else names them.
 - **Answers that differ from the old daemon.** `POST /index` goes through `host.indexing.enqueue`: it queues a document that exists and is not already pending or claimed for the model, and adds `skipped` and `errors` to `{ jobs }` when there is something to say (the old daemon queued any id, even one with no document). A request arra's router refuses before any handler is a 400 `Bad Request` for an unparsable JSON body (the daemon: 500 `{ error }`, and `/drain` with such a body: 200), and `OPTIONS` is 404.
 - **The queue is core's.** `indexing_jobs` is a core table. The plugin never writes it: claim, lease, backoff, done, error, prune, list and depth are `host.indexing`, each one call onto core's `src/indexer/jobs.ts`. The text it embeds is `host.indexing.docText`, the stored original from `oracle_fts` (what the old worker embedded), not `host.documents.get`, which reads the file on disk first.
-- **Writing vectors.** `host.vector.embed` then `connect(model).addDocuments` with the precomputed vector and the text it came from (#2806); the engine is whatever `vector-server.json` names.
+- **Writing vectors.** `host.vector.embed` then `connect(model).addDocuments` with the precomputed vectors and the texts they came from (#2806), one call for the whole batch (one table version, not one per job; if it throws, the rows are written one by one so only the failing job errors); the engine is whatever `vector-server.json` names.
 - **Learn watcher.** Gone from this plugin: `arra-watcher` owns watching `ψ/learn`, so no folder has two watchers.
 - **More than one process.** The stdio MCP server and short CLI commands load plugins too, so each runs `init`. A claim is atomic, so two workers share the queue instead of repeating work; keep `claim` off where you do not want a worker.
 - **Errors.** Like the old daemon, an error inside a route answers `500 { "error": "..." }`; a body the old validator rejected gives a 500 whose message starts the same way (`type`, `on`, `property`, `message`, `summary`).
