@@ -29,10 +29,21 @@ describe('checkSettings', () => {
     expect(() => checkSettings({ leaseMs: '600000' })).toThrow('config.leaseMs');
   });
 
-  test('models: unset or empty is every model; a list is kept, deduplicated; anything else is refused by name', () => {
-    expect(checkSettings({ models: [] }).models).toBeUndefined();
-    expect(checkSettings({ models: ['gemma-ane', 'gemma-ane'] }).models).toEqual(['gemma-ane']);
-    for (const models of ['gemma-ane', [1], [''], {}, null]) expect(() => checkSettings({ models })).toThrow('config.models must be an array of model keys');
+  test('models: unset, "" or [] is every model; a comma-separated string is split, trimmed, deduplicated; an array still works', () => {
+    for (const models of [undefined, '', '  ', ' , ,', []]) expect(checkSettings({ models }).models).toBeUndefined();
+    expect(checkSettings({ models: 'gemma-ane' }).models).toEqual(['gemma-ane']);
+    expect(checkSettings({ models: 'gemma-ane, bge-m3' }).models).toEqual(['gemma-ane', 'bge-m3']);
+    expect(checkSettings({ models: ' gemma-ane ,,bge-m3,gemma-ane,' }).models).toEqual(['gemma-ane', 'bge-m3']);
+    expect(checkSettings({ models: ['gemma-ane', 'gemma-ane', 'bge-m3'] }).models).toEqual(['gemma-ane', 'bge-m3']);
+  });
+
+  test('models: anything that is not a string or an array of strings is refused by name', () => {
+    for (const models of [1, true, null, {}, [1], [''], ['a', null]]) expect(() => checkSettings({ models })).toThrow('config.models must be a comma-separated string');
+  });
+
+  test('plugin.json: models is a string setting (the Plugins catalog drops arrays), with the shipped default ""', () => {
+    expect(manifest.configSchema.properties.models).toMatchObject({ type: 'string', default: '' });
+    expect(manifest.config.models).toBe('');
   });
 
   test('batch is an integer from 1 to 100 (host.indexing.claim\'s maximum)', () => {
