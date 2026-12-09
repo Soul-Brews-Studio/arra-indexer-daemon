@@ -7,7 +7,7 @@ import { makeEventBus } from './events.ts';
 import type { HostIndexing, HostVector } from './plugin-sdk.d.ts';
 import type { DaemonApiDeps, DaemonHost } from './routes/deps.ts';
 import type { Settings } from './settings.ts';
-import { makeUpsertVector } from './upsert-vector.ts';
+import { makeUpsertVector, makeUpsertVectors } from './upsert-vector.ts';
 import { runWorker, type WorkerEvent } from './worker.ts';
 
 /** What the workers need of `ctx.host` on top of what the routes use. */
@@ -50,13 +50,15 @@ export function createDaemon(options: DaemonOptions) {
     const wanted = settings.models?.length ? settings.models : keys;
     const unknown = wanted.filter((key) => !keys.includes(key));
     if (unknown.length) throw new Error(`config.models names ${unknown.map((key) => `"${key}"`).join(', ')}, which is not configured; configured models: ${keys.join(', ')}`);
-    const upsertVector = makeUpsertVector({ models, getStore: (modelKey) => host.vector.connect(modelKey) });
+    const upsertDeps = { models, getStore: (modelKey: string) => host.vector.connect(modelKey) };
+    const upsertVector = makeUpsertVector(upsertDeps);
+    const upsertVectors = makeUpsertVectors(upsertDeps);
     const embedBatch = (modelKey: string, texts: string[]) => host.vector.embed(texts, { model: modelKey, type: 'passage' });
     const embed = async (modelKey: string, text: string) => (await embedBatch(modelKey, [text]))[0];
 
     for (const modelKey of wanted) {
       workers.push(runWorker(modelKey, {
-        indexing: host.indexing, embed, embedBatch, batch: settings.batch, upsertVector, isShuttingDown: () => shuttingDown, onEvent: bus.publish,
+        indexing: host.indexing, embed, embedBatch, batch: settings.batch, upsertVector, upsertVectors, isShuttingDown: () => shuttingDown, onEvent: bus.publish,
         pollIntervalMs: settings.pollIntervalMs, leaseMs: settings.leaseMs, log,
       }));
       log.log(`[indexer-daemon] worker started for model: ${modelKey}`);

@@ -32,8 +32,14 @@ export type UpsertVector = (
   text: string,
 ) => Promise<void>;
 
+/** One row of a batch write: the vector and the text it came from. */
+export interface UpsertRow { docId: string; vector: number[]; text: string }
+/** Write many rows of one collection in ONE `addDocuments` call (one LanceDB mergeInsert = one table version, not one per row). */
+export type UpsertVectors = (collection: string, rows: UpsertRow[]) => Promise<void>;
+
 /**
- * Build the daemon's `upsertVector`.
+ * Build the batch writer. Each row gets the checks `makeUpsertVector` always had (an unusable vector is refused), and ALL rows are checked
+ * before the single `addDocuments` call: one bad row throws and writes nothing, so the caller can retry row by row and fail only that row.
  *
  * Two properties this guarantees, both violated before #2806:
  *
@@ -49,21 +55,31 @@ export type UpsertVector = (
  * (@DUMPDUMPY, #2796). Papering over it here would have fixed one caller and left every
  * other one broken.
  */
-export function makeUpsertVector(deps: UpsertVectorDeps): UpsertVector {
+export function makeUpsertVectors(deps: UpsertVectorDeps): UpsertVectors {
   const now = deps.now ?? Date.now;
 
-  return async function upsertVector(collection, docId, vector, text) {
+  return async function upsertVectors(collection, rows) {
+    if (rows.length === 0) return;
     const entry = Object.entries(deps.models).find(([, model]) => model.collection === collection);
     if (!entry) throw new Error(`No registered model has collection: ${collection}`);
     const [modelKey] = entry;
 
-    if (!Array.isArray(vector) || vector.length === 0) {
-      throw new Error(`Refusing to store ${docId} in ${collection}: embedder returned no vector`);
+    for (const { docId, vector } of rows) {
+      if (!Array.isArray(vector) || vector.length === 0) {
+        throw new Error(`Refusing to store ${docId} in ${collection}: embedder returned no vector`);
+      }
     }
 
     const store = await deps.getStore(modelKey);
-    await store.addDocuments([
-      { id: docId, document: text, vector, metadata: { id: docId, indexed_at: now() } },
-    ]);
+    const indexedAt = now();
+    await store.addDocuments(rows.map(({ docId, vector, text }) => (
+      { id: docId, document: text, vector, metadata: { id: docId, indexed_at: indexedAt } }
+    )));
   };
+}
+
+/** The single-row writer: `makeUpsertVectors` with one row. */
+export function makeUpsertVector(deps: UpsertVectorDeps): UpsertVector {
+  const upsertVectors = makeUpsertVectors(deps);
+  return (collection, docId, vector, text) => upsertVectors(collection, [{ docId, vector, text }]);
 }

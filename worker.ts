@@ -2,6 +2,7 @@
 // job through `host.indexing`: the queue, its lease and its backoff are core's (src/indexer/jobs.ts), never this file's. Dependency-injected, as
 // core's was, so a test drives it with fakes. Nothing here runs unless the plugin's `claim` setting is true (daemon.ts).
 import type { HostIndexing, HostIndexingJob } from './plugin-sdk.d.ts';
+import type { UpsertRow } from './upsert-vector.ts';
 
 export interface WorkerDeps {
   indexing: Pick<HostIndexing, 'claim' | 'complete' | 'fail' | 'docText'>;
@@ -13,6 +14,8 @@ export interface WorkerDeps {
   batch?: number;
   /** Upsert into the model's collection, with the text the vector came from (#2806). Throws, which marks the job error. */
   upsertVector: (collection: string, docId: string, vector: number[], text: string) => Promise<void>;
+  /** Upsert many rows of one collection in ONE store call. Default: `upsertVector` row by row. A throw makes the worker retry that batch row by row through `upsertVector`. */
+  upsertVectors?: (collection: string, rows: UpsertRow[]) => Promise<void>;
   /** true when the worker should exit cleanly. */
   isShuttingDown: () => boolean;
   /** Sleep between empty-queue polls (default 1000 ms). */
@@ -58,14 +61,33 @@ export async function runWorker(modelKey: string, deps: WorkerDeps): Promise<Wor
     emit(deps, { type: 'error', job, error: msg });
   }
 
-  /** Store one job's vector, finish it, announce it. Throws are this job's alone. */
-  async function finishJob(job: HostIndexingJob, text: string, vector: number[], t0: number): Promise<void> {
+  /** Finish one job whose vector is stored: mark it done, announce it. A throw is this job's alone. */
+  async function completeJob(job: HostIndexingJob, t0: number): Promise<void> {
     try {
-      await deps.upsertVector(job.collection, job.docId, vector, text);
       await deps.indexing.complete(job.id, job.claimedAt);
       stats.processed++;
       emit(deps, { type: 'done', job, durationMs: Math.round(performance.now() - t0) });
     } catch (error) { await failJob(job, error); }
+  }
+
+  /**
+   * Store the vectors, then complete each job. Several rows go in ONE store call (one table version, not one per job); if that call throws
+   * the rows are written one by one, so only the row that cannot be stored marks its own job error. All jobs of a claim share one model,
+   * so one collection.
+   */
+  async function store(ready: Array<{ job: HostIndexingJob; text: string; vector: number[]; t0: number }>): Promise<void> {
+    let stored = false;
+    if (deps.upsertVectors && ready.length > 1) {
+      try { await deps.upsertVectors(ready[0].job.collection, ready.map(({ job, text, vector }) => ({ docId: job.docId, vector, text }))); stored = true; } catch (error) {
+        warn(`batch of ${ready.length} failed to store, writing one by one`, error);
+      }
+    }
+    for (const { job, text, vector, t0 } of ready) {
+      if (!stored) {
+        try { await deps.upsertVector(job.collection, job.docId, vector, text); } catch (error) { await failJob(job, error); continue; }
+      }
+      await completeJob(job, t0);
+    }
   }
 
   /** One claimed batch: missing documents complete as no-ops, the rest embed in one call (or one by one if that call throws). */
@@ -95,13 +117,13 @@ export async function runWorker(modelKey: string, deps: WorkerDeps): Promise<Wor
       warn(`batch of ${present.length} failed to embed, retrying one by one`, error);
       vectors = undefined;
     }
+    const ready: Array<{ job: HostIndexingJob; text: string; vector: number[]; t0: number }> = [];
     for (const [i, { job, text }] of present.entries()) {
-      if (vectors) { await finishJob(job, text, vectors[i], t0); continue; }
+      if (vectors) { ready.push({ job, text, vector: vectors[i], t0 }); continue; }
       const t1 = performance.now();
-      let vector: number[];
-      try { vector = await deps.embed(modelKey, text); } catch (error) { await failJob(job, error); continue; }
-      await finishJob(job, text, vector, t1);
+      try { ready.push({ job, text, vector: await deps.embed(modelKey, text), t0: t1 }); } catch (error) { await failJob(job, error); }
     }
+    await store(ready);
   }
 
   while (!deps.isShuttingDown()) {
