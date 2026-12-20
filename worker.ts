@@ -22,9 +22,13 @@ export interface WorkerDeps {
   pollIntervalMs?: number;
   /** How long another worker waits before taking a claimed job over (default: core's 10 minutes). */
   leaseMs?: number;
+  /** Batches written between compactions (0 or unset = never, idle compaction included). */
+  compactEvery?: number;
+  /** Compact `modelKey`'s collection; the answer is logged. Awaited between batches only, so never while a write is in flight. A throw is logged and the loop goes on. */
+  compact?: (modelKey: string) => Promise<{ before?: number; after?: number; ms: number; skipped?: boolean } | undefined>;
   /** Called on every state change: the SSE stream. */
   onEvent?: (ev: WorkerEvent) => void;
-  log?: Pick<Console, 'warn'>;
+  log?: Partial<Pick<Console, 'log' | 'warn'>>;
 }
 
 export type JobRef = Pick<HostIndexingJob, 'id' | 'docId' | 'modelKey' | 'collection'>;
@@ -50,7 +54,7 @@ export async function runWorker(modelKey: string, deps: WorkerDeps): Promise<Wor
   const stats: WorkerStats = { modelKey, processed: 0, errors: 0, emptyPolls: 0 };
   const pollMs = deps.pollIntervalMs ?? DEFAULT_POLL_MS;
   const batch = deps.batch ?? 1;
-  const warn = (what: string, error: unknown) => { try { deps.log?.warn(`[indexer-daemon] ${modelKey}: ${what}: ${message(error)}`); } catch { /* logging must not stop the loop */ } };
+  const warn = (what: string, error: unknown) => { try { deps.log?.warn?.(`[indexer-daemon] ${modelKey}: ${what}: ${message(error)}`); } catch { /* logging must not stop the loop */ } };
   const embedMany = deps.embedBatch ?? (async (key: string, texts: string[]) => { const out: number[][] = []; for (const text of texts) out.push(await deps.embed(key, text)); return out; });
 
   /** The job is lost to an error: mark it, count it, announce it. */
@@ -126,16 +130,35 @@ export async function runWorker(modelKey: string, deps: WorkerDeps): Promise<Wor
     await store(ready);
   }
 
+  /**
+   * Merge the table's fragments (#3185): every batch is a table version and a fragment, and ~5,000 of them took a fill from 50 to 13 jobs/s.
+   * Called from the loop only, after a batch has finished or on an empty poll, so it never overlaps a write.
+   */
+  let sinceCompact = 0;
+  async function compactNow(): Promise<void> {
+    sinceCompact = 0;
+    if (!deps.compact) return;
+    try {
+      const r = await deps.compact(modelKey);
+      if (!r || r.skipped) return;
+      const counts = r.before !== undefined && r.after !== undefined ? `fragments ${r.before} -> ${r.after} in ${r.ms} ms` : `${r.ms} ms`;
+      try { deps.log?.log?.(`[indexer-daemon] compact ${modelKey}: ${counts}`); } catch { /* logging must not stop the loop */ }
+    } catch (error) { warn('compact failed', error); }
+  }
+  const compactEvery = deps.compactEvery ?? 0;
+
   while (!deps.isShuttingDown()) {
     let jobs: HostIndexingJob[] = [];
     try { jobs = (await deps.indexing.claim(modelKey, batch, deps.leaseMs)) ?? []; } catch (error) { warn('claim failed', error); }
     if (jobs.length === 0) {
       stats.emptyPolls++;
       emit(deps, { type: 'idle', modelKey });
+      if (compactEvery > 0 && sinceCompact > 0) await compactNow(); // the queue went idle after writes: once, not on every empty poll
       await sleep(pollMs);
       continue;
     }
     await processBatch(jobs);
+    if (compactEvery > 0 && ++sinceCompact >= compactEvery) await compactNow();
   }
   return stats;
 }

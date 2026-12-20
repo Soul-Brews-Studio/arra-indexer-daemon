@@ -1,7 +1,7 @@
 {
   "name": "indexer-daemon",
   "version": "26.12.8-alpha.1436",
-  "sdk": "^0.2.4",
+  "sdk": "^0.2.8",
   "entry": "./index.ts",
   "tier": "extra",
   "description": "Vector indexing worker for arra-oracle, running inside arra: claims indexing_jobs, embeds, writes vectors. Control API under /api/indexer-daemon (health, index, jobs, events, drain). Claims nothing until config.claim is true.",
@@ -20,7 +20,8 @@
     "pruneKeepDays": 7,
     "leaseMs": 600000,
     "models": "",
-    "batch": 16
+    "batch": 16,
+    "compactEvery": 200
   },
   "configSchema": {
     "type": "object",
@@ -60,6 +61,12 @@
         "maximum": 100,
         "default": 16,
         "description": "jobs one claim takes and texts one embed call carries; 1 is one job at a time; 100 is host.indexing.claim's maximum"
+      },
+      "compactEvery": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 200,
+        "description": "batches written between two compactions of the vector table (every batch adds a fragment; thousands slow the writes), and once when the queue goes idle; 0 = never. Runs between batches only"
       }
     },
     "additionalProperties": false

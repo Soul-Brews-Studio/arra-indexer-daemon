@@ -17,7 +17,7 @@ export interface DaemonHostFull {
 }
 
 export interface DaemonOptions {
-  settings: Pick<Settings, 'claim' | 'pollIntervalMs' | 'pruneKeepDays' | 'leaseMs'> & Partial<Pick<Settings, 'models' | 'batch'>>;
+  settings: Pick<Settings, 'claim' | 'pollIntervalMs' | 'pruneKeepDays' | 'leaseMs'> & Partial<Pick<Settings, 'models' | 'batch' | 'compactEvery'>>;
   heartbeatMs?: number;
   log?: Pick<Console, 'log' | 'warn'>;
 }
@@ -56,9 +56,22 @@ export function createDaemon(options: DaemonOptions) {
     const embedBatch = (modelKey: string, texts: string[]) => host.vector.embed(texts, { model: modelKey, type: 'passage' });
     const embed = async (modelKey: string, text: string) => (await embedBatch(modelKey, [text]))[0];
 
+    // host.vector compact needs SDK 0.2.8: an older host has none, which is said once and the fill goes on uncompacted.
+    let compactMissing = false;
+    const compact = async (modelKey: string) => {
+      if (compactMissing) return undefined;
+      const store = await host.vector.connect(modelKey);
+      if (typeof store.compact !== 'function') {
+        compactMissing = true;
+        log.warn('[indexer-daemon] this host has no host.vector compact (SDK 0.2.8): the table is not compacted, a long fill will slow down');
+        return undefined;
+      }
+      return store.compact();
+    };
+
     for (const modelKey of wanted) {
       workers.push(runWorker(modelKey, {
-        indexing: host.indexing, embed, embedBatch, batch: settings.batch, upsertVector, upsertVectors, isShuttingDown: () => shuttingDown, onEvent: bus.publish,
+        indexing: host.indexing, embed, embedBatch, batch: settings.batch, compactEvery: settings.compactEvery, compact, upsertVector, upsertVectors, isShuttingDown: () => shuttingDown, onEvent: bus.publish,
         pollIntervalMs: settings.pollIntervalMs, leaseMs: settings.leaseMs, log,
       }));
       log.log(`[indexer-daemon] worker started for model: ${modelKey}`);
