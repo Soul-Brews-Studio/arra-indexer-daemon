@@ -34,6 +34,6 @@ test('no source file reaches into arra: no @/ import, no ARRA_CORE_SRC, no side 
   }
 });
 
-test('plugin-sdk.d.ts is the one the host of its pin generates (SDK 0.2.4)', () => {
-  expect(fs.readFileSync(path.join(ROOT, 'plugin-sdk.d.ts'), 'utf8')).toContain("SDK_VERSION: '0.2.4'");
+test('plugin-sdk.d.ts is the one the host of its pin generates (SDK 0.2.8)', () => {
+  expect(fs.readFileSync(path.join(ROOT, 'plugin-sdk.d.ts'), 'utf8')).toContain("SDK_VERSION: '0.2.8'");
 });

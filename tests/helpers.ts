@@ -89,6 +89,7 @@ export function fakeHost(options: FakeOptions = {}) {
         query: async () => ({ ids: [], documents: [], metadatas: [], distances: [] }), queryById: async () => ({ ids: [], documents: [], metadatas: [], distances: [] }),
         addDocuments: async (docs) => { touch('addDocuments'); for (const d of docs) stored.push({ model, id: d.id, document: d.document, vector: d.vector }); },
         deleteDocuments: async () => {},
+        compact: async () => { touch('compact'); return { before: 9, after: 1, ms: 3 }; },
       };
     },
   };

@@ -24,9 +24,9 @@ describe('plugin.json shape', () => {
     for (const name of [...manifest.apiRoutes.map((r: { handler: string }) => r.handler), manifest.lifecycle.init, manifest.lifecycle.destroy]) expect(typeof (handlers as Record<string, unknown>)[name]).toBe('function');
   });
 
-  test('the host block asks for exactly what the code uses, and the sdk pin is the patch that has it (host.indexing\'s worker half: 0.2.4)', () => {
+  test('the host block asks for exactly what the code uses, and the sdk pin is the patch that has it (host.vector compact: 0.2.8)', () => {
     expect(manifest.host).toEqual({ needs: ['indexing', 'vector'], write: ['indexing', 'vector'] });
-    expect(manifest.sdk).toBe('^0.2.4');
+    expect(manifest.sdk).toBe('^0.2.8');
   });
 
   test('settings: configSchema describes every key, and config only sets keys the schema knows', () => {

@@ -5,9 +5,10 @@
 // leaseMs:         a job another worker claimed longer ago than this is taken over (default 600000, core's 10 minutes).
 // models:          model keys to run a worker for, a comma-separated string (the Plugins catalog keeps scalars only) or an array (old configs); unset, "" or [] = every configured model. Unknown keys are refused when claiming starts (daemon.ts).
 // batch:           jobs one claim takes, and texts one embed call carries, 1 to 100 (host.indexing.claim's max; default 16).
-export interface Settings { claim: boolean; pollIntervalMs: number; pruneKeepDays: number; leaseMs: number; models?: string[]; batch: number }
+// compactEvery:    batches written between two compactions of the collection (host.vector compact, SDK 0.2.8), and once when the queue goes idle; 0 = off (default 200).
+export interface Settings { claim: boolean; pollIntervalMs: number; pruneKeepDays: number; leaseMs: number; models?: string[]; batch: number; compactEvery: number }
 
-const KNOWN = ['claim', 'pollIntervalMs', 'pruneKeepDays', 'leaseMs', 'models', 'batch'];
+const KNOWN = ['claim', 'pollIntervalMs', 'pruneKeepDays', 'leaseMs', 'models', 'batch', 'compactEvery'];
 
 function integer(name: string, value: unknown, fallback: number, min: number, max = Number.MAX_SAFE_INTEGER): number {
   if (value === undefined) return fallback;
@@ -36,6 +37,7 @@ export function checkSettings(config: Record<string, unknown> = {}): Settings {
     claim: config.claim === true,
     models: modelKeys(config.models),
     batch: integer('batch', config.batch, 16, 1, 100),
+    compactEvery: integer('compactEvery', config.compactEvery, 200, 0),
     pollIntervalMs: integer('pollIntervalMs', config.pollIntervalMs, 1000, 10),
     pruneKeepDays: integer('pruneKeepDays', config.pruneKeepDays, 7, 1),
     leaseMs: integer('leaseMs', config.leaseMs, 10 * 60_000, 1000, 24 * 60 * 60_000),

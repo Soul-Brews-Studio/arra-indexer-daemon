@@ -11,7 +11,7 @@ arra plugin install Soul-Brews-Studio/arra-indexer-daemon
 
 Update: `maw plugin update indexer-daemon`
 
-Needs arra with plugin SDK 0.2.4 (`host.indexing` with its worker half, `host.vector`): `GET /api/plugins/sdk` says which.
+Needs arra with plugin SDK 0.2.8 (`host.indexing` with its worker half, `host.vector` with `compact()`): `GET /api/plugins/sdk` says which.
 
 ## Quick start
 
@@ -48,6 +48,7 @@ The JSON, status codes and SSE frames are the ones arra's own indexer daemon ans
 | `leaseMs` | `600000` | a job another worker claimed longer ago than this is taken over (core's default, 10 minutes) |
 | `models` | `""` | comma-separated model keys to run a worker for (`"gemma-ane, bge-m3"`; spaces and repeats are ignored; the Plugins catalog keeps scalar settings only, hence a string, though a JSON array from an old config is still read); empty means every key of `vector-server.json`. A key that is not configured refuses to claim (logged, with the configured keys listed). Use it to fill one model without starting the pile of another, e.g. `"gemma-ane"` |
 | `batch` | `16` | `1` to `100`: a worker claims up to this many jobs in one call and embeds their texts in one `host.vector.embed` call. If that call throws, the batch is retried text by text, so one bad text marks only its own job `error`. A deleted document still completes as `doc_missing`, per job. `1` is one job at a time |
+| `compactEvery` | `200` | batches written between two compactions of the vector table (`host.vector` `compact()`, LanceDB `optimize()`), and once when the queue goes idle; `0` is off. Every batch adds a table fragment and thousands of them slow each write (50 to 13 jobs/s at ~5,000); this keeps a long fill's rate flat. Runs between batches, never during a write, and logs `compact <model>: fragments a -> b in N ms`. A host older than SDK 0.2.8 has no `compact`: logged once, the fill goes on |
 
 The models come from arra's own vector config (`vector-server.json`), one worker each (only the ones in `models`, when set). There is no port, database path or `ARRA_CORE_SRC` any more: the plugin uses `ctx.host`, never core's files.
 

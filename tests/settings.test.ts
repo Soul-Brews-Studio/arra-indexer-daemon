@@ -5,12 +5,18 @@ import manifest from '../plugin.json';
 
 describe('checkSettings', () => {
   test('defaults: not claiming, a second between polls, seven days, core\'s ten-minute lease', () => {
-    expect(checkSettings({})).toEqual({ claim: false, pollIntervalMs: 1000, pruneKeepDays: 7, leaseMs: 600_000, models: undefined, batch: 16 });
+    expect(checkSettings({})).toEqual({ claim: false, pollIntervalMs: 1000, pruneKeepDays: 7, leaseMs: 600_000, models: undefined, batch: 16, compactEvery: 200 });
     expect(checkSettings(undefined)).toEqual(checkSettings({}));
   });
 
   test('the shipped config block is what the defaults are', () => {
     expect(checkSettings(manifest.config)).toEqual(checkSettings({}));
+  });
+
+  test('compactEvery: 0 turns compaction off, a negative or fractional number is refused', () => {
+    expect(checkSettings({ compactEvery: 0 }).compactEvery).toBe(0);
+    expect(checkSettings({ compactEvery: 50 }).compactEvery).toBe(50);
+    for (const compactEvery of [-1, 1.5, '200']) expect(() => checkSettings({ compactEvery })).toThrow('config.compactEvery');
   });
 
   test('claim is on only for the boolean true', () => {

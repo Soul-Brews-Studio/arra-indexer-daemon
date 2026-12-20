@@ -29,7 +29,7 @@ function daemonOf(ctx: PluginHandlerContext): Daemon {
 
 function hostOf(ctx: PluginHandlerContext): DaemonHost {
   const { indexing, vector } = ctx.host;
-  if (!indexing || !vector) throw new Error('this arra has no host.indexing or host.vector (SDK 0.2.4): update arra');
+  if (!indexing || !vector) throw new Error('this arra has no host.indexing or host.vector (SDK 0.2.8): update arra');
   return { indexing, vector };
 }
 
